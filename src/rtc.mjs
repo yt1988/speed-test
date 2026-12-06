@@ -131,7 +131,11 @@ export function udp(sig = SIG) {
     sent.delete(v.getUint32(1));
     out[s.p].rtts.push(performance.now() - s.t);
   };
-  const open = new Promise((res, rej) => { dc.onopen = res; pc.onconnectionstatechange = () => pc.connectionState === "failed" && rej(new Error("failed")); });
+  // Its rejection is the "UDP didn't get through" signal, but it can come before anyone listens (the offer failed,
+  // so the 6 s race is never built), and then it is an unhandled rejection of its own (#169): catch it here,
+  // where it is created, so a failed connection is a state the page reads, never an error the page didn't take.
+  const open = new Promise((res, rej) => { dc.onopen = res; pc.onconnectionstatechange = () => pc.connectionState === "failed" && rej(new Error("rtc open failed")); });
+  open.catch(() => {});
   const ready = (async () => {
     await pc.setLocalDescription(await pc.createOffer());
     const send = t => timeout(fetch(sig + "/offer", { method: "POST",

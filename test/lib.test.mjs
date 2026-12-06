@@ -269,3 +269,38 @@ test("the two measurement points: which side loses packets, or one side not meas
   const p = compareSides(null, 4);
   assert.equal(p.os, 4); assert.equal(p.cn, null);
 });
+
+test("a connection that fails after the offer already failed is a state, not an unhandled rejection", async () => {
+  // #169: open's rejection is "UDP didn't get through", but when ready fails at the offer nobody ever waits on
+  // open. The browser then makes the connection failed, and that rejection used to surface as an error of its own,
+  // filling the error table with "failed ... unknown" and hiding the real blocked-UDP state.
+  const { udp } = await import("../src/rtc.mjs");
+  const rejects = [];
+  const onRej = r => rejects.push(r);
+  process.on("unhandledRejection", onRej);
+  const real = { setTimeout: globalThis.setTimeout, fetch: globalThis.fetch, pc: globalThis.RTCPeerConnection };
+  let pc = null;
+  try {
+    globalThis.setTimeout = () => 0;                      // the module's own 6 s races must not hold the test open
+    globalThis.fetch = async () => { throw new Error("network"); };
+    globalThis.RTCPeerConnection = class {
+      constructor() { pc = this; this.connectionState = "new"; }
+      createDataChannel() { return { readyState: "connecting", send() {} }; }
+      async createOffer() { return { type: "offer", sdp: "" }; }
+      async setLocalDescription() {}
+      async getStats() { return new Map(); }
+      close() {}
+    };
+    const u = udp("https://rtc.test:2087");
+    for (let i = 0; i < 20 && u.state === "connecting"; i++) await new Promise(r => setImmediate(r));
+    assert.equal(u.state, "down", "no server answered, so the page says unreachable");
+    pc.connectionState = "failed";                        // what the browser does next
+    pc.onconnectionstatechange();
+    for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+    assert.deepEqual(rejects, [], "the failed connection is read by stop(), never thrown at the page");
+  } finally {
+    globalThis.setTimeout = real.setTimeout; globalThis.fetch = real.fetch;
+    if (real.pc) globalThis.RTCPeerConnection = real.pc; else delete globalThis.RTCPeerConnection;
+    process.off("unhandledRejection", onRej);
+  }
+});
